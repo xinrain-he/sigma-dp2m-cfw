@@ -685,7 +685,11 @@ pub fn run(b: &Build, r: &mut Report) -> Result<(), String> {
             r.check(ok, format!("{name} icon cm {cm}: {} 76x26", if cm >= 9 { "label tile" } else { "stock icon" }));
         }
     }
-    for &cm in &test_cms {
+    let osd_cms: Vec<u32> = [4, film_cm("Velvia 100")]
+        .into_iter()
+        .filter(|cm| color_vals.contains(cm))
+        .collect();
+    for &cm in &osd_cms {
         m.w8(s.nv_cm, cm as u8);
         let i = m.call(s.row_osd_icon, &[b.sym("m_f"), 0])?;
         let res = m.call(s.icon_get, &[i])?;
