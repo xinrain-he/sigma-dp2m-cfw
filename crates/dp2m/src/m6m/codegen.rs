@@ -721,6 +721,7 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
     push_seq(&mut menus, MENU_LCD_WAKE, ".menu", Fp::Nv("lcd_wake"), Fp::Nv("lcd_wake"), &lw_sids);
     let usb_mode_rows: Vec<Row> = [("EOS", 2u32), ("PTP", 1), ("MSC", 0)]
         .into_iter()
+        .filter(|&(_, v)| cfg.m6m.eos_tether || v != 2)
         .map(|(lbl, v)| value_row(st.intern(lbl), v, Fp::Nv("usb_mode"), Fp::Nv("usb_mode")))
         .collect();
     menus.push((MENU_USB_MODE, ".menu", usb_mode_rows));
@@ -1048,6 +1049,7 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         ("PEAKING_THRESH", cfg.m6m.peaking_threshold),
         ("ZEBRA_THRESH", u32::from(cfg.m6m.zebra_threshold)),
         ("DOOM_ENABLED", u32::from(doom_entry)),
+        ("DP2M_EOS_ENABLED", u32::from(cfg.m6m.eos_tether)),
         ("DP2M_SDLUT_META", u32::from_be_bytes(cfg.m5.sd_lut_defaults.meta())),
         ("DP2M_FOCUS_ROWS", focus_row_count),
         ("DP2M_LV_ROWS", lv_row_count),
@@ -1669,6 +1671,11 @@ mod tests {
         assert_eq!(menu_values(&gen_all.source, "m_9"), all_values);
         let gen_rust_default = generate(s3, spec, &pack, &Config::default()).expect("codegen default");
         assert_eq!(menu_values(&gen_rust_default.source, "m_9"), all_values);
+
+        let cfg_no_eos = load_cfg("no-eos", "{:m6m {:eos-tether false}}");
+        let gen_no_eos = generate(s3, spec, &pack, &cfg_no_eos).expect("codegen without EOS");
+        assert_eq!(menu_values(&gen_no_eos.source, "m_13a"), vec![1, 0], "USB Mode is PTP/MSC only");
+        assert!(gen_no_eos.header.contains("#define DP2M_EOS_ENABLED DP2M_U(0)"));
 
         let cfg_sub = load_cfg(
             "sub",

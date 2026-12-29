@@ -48,9 +48,13 @@ NV_BITS_CLAMP(zebralvl, NV_ZEBRALVL, 0u, 7u, 4u)
 NV_BITS(zebra_col, NV_ZEBRALVL, 3u, 3u)
 NV_BITS(outer_frame, NV_ZEBRALVL, 5u, 1u)
 
-// map raw 0..2 <-> logical 2..0 so fresh zero NVRAM defaults to EOS
+// map raw 0..2 <-> logical 2..0; with EOS compiled out, EOS/invalid values fall back to PTP
 uint32_t nv_get_usb_mode(void) {
-    return 2u - ((uint32_t)REG8(NV_ZEBRALVL) >> 6);
+    uint32_t mode = 2u - ((uint32_t)REG8(NV_ZEBRALVL) >> 6);
+#if !DP2M_EOS_ENABLED
+    if (mode > 1u) mode = 1u;
+#endif
+    return mode;
 }
 void nv_set_usb_mode(uint32_t v) {
     uint32_t raw = v <= 2u ? 2u - v : 0u;

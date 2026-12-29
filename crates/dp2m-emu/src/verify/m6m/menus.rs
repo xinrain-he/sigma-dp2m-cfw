@@ -841,6 +841,7 @@ pub(super) fn check_settings(b: &Build, r: &mut Report) -> Result<BTreeMap<Strin
             m.call(b.sym(&format!("nv_set_{f}")), &[seed])?;
         }
         for &(target, max_f, seed) in fields {
+            let max_f = if target == "usb_mode" && !b.has_eos() { 1 } else { max_f };
             for v in 0..=max_f {
                 m.call(b.sym(&format!("nv_set_{target}")), &[v])?;
                 for &(other, _, o_seed) in fields {
@@ -923,7 +924,13 @@ pub(super) fn check_settings(b: &Build, r: &mut Report) -> Result<BTreeMap<Strin
                 "center_mark" => (raw >> 6) & 3,
                 "usb_mode" => {
                     let r = (raw >> 6) & 3;
-                    if b.has_eos() { 2 - r } else { r }
+                    if b.has_eos() {
+                        2u32.wrapping_sub(r)
+                    } else if r == 2 {
+                        0
+                    } else {
+                        1
+                    }
                 }
                 "lcd_wake" => (raw >> 6) & 1,
                 "zebralvl" => raw & 7,
@@ -2132,12 +2139,12 @@ pub(super) fn check_pocket_lock_and_cm_filter(b: &Build, r: &mut Report) -> Resu
         dly_cnt.get(),
     );
 
-    // debounced MENU + DISP resets defaults, forces EOS USB, clears Pocket Lock, & blinks LED 3x (20 ms ADC margin + 1 debounce + 6 half-blinks)
+    // debounced MENU + DISP resets defaults, resets USB mode, clears Pocket Lock, & blinks LED 3x (20 ms ADC margin + 1 debounce + 6 half-blinks)
     seed_dirty_nor(&mut pm);
     *keys_seq.borrow_mut() = vec![safe_mask, safe_mask];
     dly_cnt.set(0);
     pm.call(b.sym("nv_load_copy"), &[nv_dst, nor_buf + 0x20, 0x200])?;
-    let expected_usb = if b.has_eos() { 2u32 } else { 0u32 };
+    let expected_usb = if b.has_eos() { 2u32 } else { 1u32 };
     let safe_iq = [
         pm.call(b.sym("iq_get_pocket_lock"), &[])?,
         pm.call(b.sym("iq_get_x3f_compat"), &[])?,
@@ -2173,7 +2180,7 @@ pub(super) fn check_pocket_lock_and_cm_filter(b: &Build, r: &mut Report) -> Resu
             1,
             0,
         ),
-        "Safe Mode (MENU+DISP): debounced reset clears NOR/custom NVRAM, forces EOS USB & P/Standard, & blinks LED 3x",
+        "Safe Mode (MENU+DISP): debounced reset clears NOR/custom NVRAM, resets USB mode (EOS when enabled, PTP when disabled) & P/Standard, & blinks LED 3x",
     );
 
     // cold ADC: on hardware the cache reads 0 (= keys 0x24800000) until the first scan lands,

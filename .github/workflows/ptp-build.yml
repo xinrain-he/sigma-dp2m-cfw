@@ -1,0 +1,96 @@
+name: ptp-build
+
+on:
+  push:
+    branches: [ptp-build]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install host C toolchain, LuaJIT make, and ARM clang/lld
+        run: sudo apt-get update && sudo apt-get install -y clang lld make
+      - name: Build PTP-only DP2M firmware
+        id: build
+        run: |
+          set -euo pipefail
+          mkdir -p out/dp2m
+          SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)" cargo run --release -p dp2m -- build data/DP2MV105.bin --out out/dp2m 2>&1 | tee out/build-summary.txt
+      - name: Codegen unit tests
+        id: tests_codegen
+        if: steps.build.outcome == 'success'
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          cargo test --release -p dp2m --bin dp2m m6m::codegen -- --nocapture 2>&1 | tee out/test-codegen.txt
+      - name: Emulator unit tests
+        id: tests_emu
+        if: steps.build.outcome == 'success'
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          cargo test --release -p dp2m-emu --lib 2>&1 | tee out/test-emu.txt
+      - name: Verify built firmware (full emulated suite)
+        id: verify
+        if: steps.build.outcome == 'success'
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          cargo run --release -p dp2m -- verify out/dp2m --fw data/DP2MV105.bin --quiet 2>&1 | tee out/verify-summary.txt
+      - name: Static hardware audit
+        id: audit
+        if: steps.build.outcome == 'success'
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          cargo run --release -p dp2m -- audit out/dp2m 2>&1 | tee out/audit-summary.txt
+      - name: Checksums
+        if: steps.build.outcome == 'success'
+        run: |
+          set -euo pipefail
+          cd out/dp2m
+          sha256sum DP2MV200.bin Firm.bin C78FRM.bin > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+      - name: Upload firmware and logs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: dp2m-ptp-build
+          if-no-files-found: warn
+          path: |
+            out/dp2m/DP2MV200.bin
+            out/dp2m/Firm.bin
+            out/dp2m/C78FRM.bin
+            out/dp2m/SHA256SUMS.txt
+            out/dp2m/m6m/m6m.map
+            out/dp2m/m6m/m6m.syms
+            out/build-summary.txt
+            out/verify-summary.txt
+            out/audit-summary.txt
+            out/test-codegen.txt
+            out/test-emu.txt
+      - name: Enforce all checks
+        if: always()
+        run: |
+          set -euo pipefail
+          ok=1
+          for item in \
+            "build=${{ steps.build.outcome }}" \
+            "tests_codegen=${{ steps.tests_codegen.outcome }}" \
+            "tests_emu=${{ steps.tests_emu.outcome }}" \
+            "verify=${{ steps.verify.outcome }}" \
+            "audit=${{ steps.audit.outcome }}"; do
+            echo "$item"
+            case "$item" in
+              *=success) ;;
+              *) ok=0 ;;
+            esac
+          done
+          test "$ok" = 1

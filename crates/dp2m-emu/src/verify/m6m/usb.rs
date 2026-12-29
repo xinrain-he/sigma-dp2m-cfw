@@ -252,7 +252,7 @@ pub(super) fn check_usb(b: &Build, r: &mut Report) -> Result<(), String> {
     );
     {
         let mut pm = b.mach(0);
-        // 1. usb_mode_hook: NVRAM 0=MSC, 1=PTP, factory stock mode 2 preserved
+        // 1. usb_mode_hook: NVRAM 0=MSC, 1=PTP, factory stock mode 2 preserved (EOS defaults to PTP when compiled out)
         let nv_set_usb = b.sym("nv_set_usb_mode");
         let stock_mode = Rc::new(RefCell::new(0u32));
         {
@@ -261,7 +261,7 @@ pub(super) fn check_usb(b: &Build, r: &mut Report) -> Result<(), String> {
         }
         pm.load_nv_defaults();
         let m_def = pm.call(usb_mode_fn, &[])?;
-        let want_def = if b.has_eos() { 2u32 } else { 0u32 };
+        let want_def = if b.has_eos() { 2u32 } else { 1u32 };
         pm.call(nv_set_usb, &[0])?;
         let m0 = pm.call(usb_mode_fn, &[])?;
         pm.call(nv_set_usb, &[1])?;
@@ -271,7 +271,7 @@ pub(super) fn check_usb(b: &Build, r: &mut Report) -> Result<(), String> {
         r.eq(
             (m_def, m0, m1, m2),
             (want_def, 0, 1, 2),
-            "usb_mode_hook: defaults to EOS (when enabled), returns MSC/PTP when set, & preserves stock mode 2",
+            "usb_mode_hook: defaults to EOS when enabled / PTP when disabled, returns MSC/PTP when set, & preserves stock mode 2",
         );
 
         // 2. usb_ep0_class_req_hook: MSC pass-through; PTP (class 2 & 3) handles 0x67, 0x66, 0x64 and stalls unknown
@@ -1057,7 +1057,7 @@ pub(super) fn check_usb(b: &Build, r: &mut Report) -> Result<(), String> {
         }
 
         // 6b. Canon EOS 0x91xx tethering: dynamic 5D MkII VID/PID + strings + DeviceInfo, attach keepalive, GetEvent, SetProp, capture push
-        {
+        if b.has_eos() {
             *stock_mode.borrow_mut() = 0;
             pm.call(nv_set_usb, &[2])?; // EOS mode
             let eos_m = pm.call(usb_mode_fn, &[])?;
@@ -1463,6 +1463,8 @@ pub(super) fn check_usb(b: &Build, r: &mut Report) -> Result<(), String> {
             );
             pm.call(nv_set_usb, &[1])?;
         }
+        *stock_mode.borrow_mut() = 0;
+        pm.call(nv_set_usb, &[1])?;
 
         // 7. end-to-end through REAL patched bus-reset & disconnect sites (exact branch/pop + stack balance)
         *ptp_resets.borrow_mut() = 0;
