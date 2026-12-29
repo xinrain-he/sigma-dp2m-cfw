@@ -571,7 +571,8 @@ pub fn run(b: &Build, r: &mut Report) -> Result<(), String> {
         };
 
         // grid (0x200 | menu_grid): full builds have 8 rows (0..6 stock + 7 Diagonal); trimmed builds may keep fewer
-        let grid_rows = read_rows_mach(&m, m.menu_table(s.menu_grid)?, 16).len();
+        let grid_ptr = m.menu_table(s.menu_grid)?;
+        let grid_rows = read_rows_mach(&m, grid_ptr, 16).len();
         if grid_rows == 8 {
             let qs_grid = 0x200 | s.menu_grid;
             m.call(slot0_set, &[qs_grid])?;

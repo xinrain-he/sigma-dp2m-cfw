@@ -197,7 +197,8 @@ pub(super) fn check_focusing(b: &Build, r: &mut Report) -> Result<(), String> {
     // 1b. Grid Segment Display submenu (MENU_LV_OVERLAYS = 0x135, Screen 0x23)
     let ov_ptr = m.menu_table(stock::MENU_LV_OVERLAYS)?;
     let ov = read_rows_mach(&m, ov_ptr, 16);
-    let grid_rows = read_rows_mach(&m, m.menu_table(s.menu_grid)?, 16).len();
+    let grid_ptr = m.menu_table(s.menu_grid)?;
+    let grid_rows = read_rows_mach(&m, grid_ptr, 16).len();
     let ov_sids: Vec<Option<String>> = ov
         .iter()
         .map(|row| m.ui_string(row.sid(), 0))
