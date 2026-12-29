@@ -70,7 +70,7 @@
                          ;;     菜单只留 PTP / MSC；PTP 联机照常可用
        :peaking-threshold 44   ;; 峰值对焦阈值（越小越灵敏）
        :zebra-threshold   242  ;; 斑马纹阈值，约 95% IRE
-       :zmin-shutter-q16 [0x0005AAAA 0x00040000 0x00050000 0x00060000
+       :min-shutter-q16 [0x0005AAAA 0x00040000 0x00050000 0x00060000
                           0x00070000 0x00080000 0x00090000]
        ;; 关：全部构图网格叠层（逐个显式 false，和 README 的 :diagonal false 同一写法）。
        ;; 想全部恢复就把 false 改成 true。
