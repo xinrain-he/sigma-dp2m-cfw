@@ -2286,6 +2286,11 @@ pub(super) fn check_pocket_lock_and_cm_filter(b: &Build, r: &mut Report) -> Resu
     let full_tbl = cm_m.call(b.sym("menu_lookup"), &[0x09])?;
     let full_rows = read_rows_mach(&cm_m, full_tbl, 64);
     let n_all = full_rows.len();
+    let want_btop = b
+        .catalog
+        .menus
+        .get("m_9")
+        .is_some_and(|rows| rows.iter().any(|row| row[4].parse::<u32>().ok() == Some(9 + 11)));
     let has_btop = full_rows.iter().any(|row| row.value() == 9 + 11);
     // Standard (row 0, value 3) cannot be disabled
     cm_m.call(b.sym("cm_row_toggle"), &[0])?;
@@ -2318,8 +2323,8 @@ pub(super) fn check_pocket_lock_and_cm_filter(b: &Build, r: &mut Report) -> Resu
             keep_active_rows.iter().any(|row| row.value() == vivid_val),
             restored_tbl == full_tbl,
         ),
-        (true, 1, n_all - 2, false, false, n_all - 1, true, true),
-        "Color Mode filter: BTOP present, Standard locked On, hide/show filters menu 0x09, active mode stays visible",
+        (want_btop, 1, n_all - 2, false, false, n_all - 1, true, true),
+        "Color Mode filter: BTOP present when built, Standard locked On, hide/show filters menu 0x09, active mode stays visible",
     );
     Ok(())
 }

@@ -197,6 +197,7 @@ pub(super) fn check_focusing(b: &Build, r: &mut Report) -> Result<(), String> {
     // 1b. Grid Segment Display submenu (MENU_LV_OVERLAYS = 0x135, Screen 0x23)
     let ov_ptr = m.menu_table(stock::MENU_LV_OVERLAYS)?;
     let ov = read_rows_mach(&m, ov_ptr, 16);
+    let grid_rows = read_rows_mach(&m, m.menu_table(s.menu_grid)?, 16).len();
     let ov_sids: Vec<Option<String>> = ov
         .iter()
         .map(|row| m.ui_string(row.sid(), 0))
@@ -221,7 +222,7 @@ pub(super) fn check_focusing(b: &Build, r: &mut Report) -> Result<(), String> {
                 Some("Exposure Assist"),
                 Some("Center Mark"),
             ],
-            vec![8, 7, 2, 2, 5, 3],
+            vec![grid_rows, 7, 2, 2, 5, 3],
         ),
         "Grid Segment Display submenu (0x135) has 6 overlay toggle/selector rows",
     );

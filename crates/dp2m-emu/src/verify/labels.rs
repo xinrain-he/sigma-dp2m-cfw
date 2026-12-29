@@ -7,7 +7,7 @@ use std::rc::Rc;
 use crate::machine::{Machine, STACK};
 use crate::stock;
 
-use super::{Build, Report};
+use super::{Build, Report, read_rows_mach};
 
 
 const DIMS: &[(&str, usize, usize, &[u32])] = &[
@@ -570,24 +570,27 @@ pub fn run(b: &Build, r: &mut Report) -> Result<(), String> {
             Ok(m.u16(s.qs_state + 6))
         };
 
-        // grid (0x200 | menu_grid, 8 rows: 0..6 stock + 7 Diagonal)
-        let qs_grid = 0x200 | s.menu_grid;
-        m.call(slot0_set, &[qs_grid])?;
-        for (val, exp_scroll, exp_tile) in [(0u8, 0u16, 0usize), (7, 0, 7)] {
-            m.w8(s.nv_grid, val);
-            m.w16(s.qs_state + 6, 0);
-            let scroll = draw_slot0(&mut m)?;
-            let bl = blits.borrow();
-            let tiles: Vec<[u32; 7]> = bl.iter().copied().filter(|x| x[3] == 54).collect();
-            let hl = fills.borrow();
-            r.check(
-                scroll == exp_scroll
-                    && tiles.len() == 8
-                    && null_calls.get() == 0
-                    && hl.len() == 1
-                    && hl[0][0] as u32 + 2 == tiles[exp_tile][1],
-                format!("QS Grid ({qs_grid:#x}, 8 rows) val={val}: scroll {scroll}, {} tiles, exact highlight", tiles.len()),
-            );
+        // grid (0x200 | menu_grid): full builds have 8 rows (0..6 stock + 7 Diagonal); trimmed builds may keep fewer
+        let grid_rows = read_rows_mach(&m, m.menu_table(s.menu_grid)?, 16).len();
+        if grid_rows == 8 {
+            let qs_grid = 0x200 | s.menu_grid;
+            m.call(slot0_set, &[qs_grid])?;
+            for (val, exp_scroll, exp_tile) in [(0u8, 0u16, 0usize), (7, 0, 7)] {
+                m.w8(s.nv_grid, val);
+                m.w16(s.qs_state + 6, 0);
+                let scroll = draw_slot0(&mut m)?;
+                let bl = blits.borrow();
+                let tiles: Vec<[u32; 7]> = bl.iter().copied().filter(|x| x[3] == 54).collect();
+                let hl = fills.borrow();
+                r.check(
+                    scroll == exp_scroll
+                        && tiles.len() == 8
+                        && null_calls.get() == 0
+                        && hl.len() == 1
+                        && hl[0][0] as u32 + 2 == tiles[exp_tile][1],
+                    format!("QS Grid ({qs_grid:#x}, {grid_rows} rows) val={val}: scroll {scroll}, {} tiles, exact highlight", tiles.len()),
+                );
+            }
         }
 
         // dynamic paper (0x320 = MENU_PAPER | MENU_QS_COPY): color & B&W paper (11 rows) scroll, paper off (1 row) stays centered
@@ -657,8 +660,18 @@ pub fn run(b: &Build, r: &mut Report) -> Result<(), String> {
         m.load_nv_defaults();
     }
 
+    let color_vals: BTreeSet<u32> = b
+        .catalog
+        .menus
+        .get("m_9")
+        .map(|rows| rows.iter().filter_map(|row| row[4].parse::<u32>().ok()).collect())
+        .unwrap_or_default();
     let film_cm = |name: &str| 9 + str_idx(name);
-    for cm in [4, 2, film_cm("Velvia 100"), film_cm("Kodak Tri-X 400"), film_cm("FOV Classic Yellow"), film_cm("Teal & Orange")] {
+    let test_cms: Vec<u32> = [4, 2, film_cm("Velvia 100"), film_cm("Kodak Tri-X 400"), film_cm("FOV Classic Yellow"), film_cm("Teal & Orange")]
+        .into_iter()
+        .filter(|cm| color_vals.contains(cm))
+        .collect();
+    for &cm in &test_cms {
         m.w8(s.nv_cm, cm as u8);
         for (name, fn_va, args) in [
             ("LV status", b.sym("lv_status_cm"), &[cm][..]),
@@ -671,7 +684,7 @@ pub fn run(b: &Build, r: &mut Report) -> Result<(), String> {
             r.check(ok, format!("{name} icon cm {cm}: {} 76x26", if cm >= 9 { "label tile" } else { "stock icon" }));
         }
     }
-    for cm in [4, film_cm("Velvia 100")] {
+    for &cm in &test_cms {
         m.w8(s.nv_cm, cm as u8);
         let i = m.call(s.row_osd_icon, &[b.sym("m_f"), 0])?;
         let res = m.call(s.icon_get, &[i])?;

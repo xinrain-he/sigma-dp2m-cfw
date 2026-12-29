@@ -273,6 +273,36 @@ pub(super) fn check_usb(b: &Build, r: &mut Report) -> Result<(), String> {
             (want_def, 0, 1, 2),
             "usb_mode_hook: defaults to EOS when enabled / PTP when disabled, returns MSC/PTP when set, & preserves stock mode 2",
         );
+        if !b.has_eos() {
+            let exp_pid = match b.img.model {
+                CameraModel::Dp1m => 0xC772,
+                CameraModel::Dp2m => 0xC782,
+                CameraModel::Dp3m => 0xC792,
+            };
+            let dev_va = s.usb_desc_base + 0x028;
+            let read_identity = |pm: &Machine| -> (u16, u16) {
+                let vid = u16::from_le_bytes([pm.u8(dev_va + 8), pm.u8(dev_va + 9)]);
+                let pid = u16::from_le_bytes([pm.u8(dev_va + 10), pm.u8(dev_va + 11)]);
+                (vid, pid)
+            };
+            let (def_vid, def_pid) = read_identity(&pm);
+            let str2_va = s.usb_desc_base + 0x250;
+            let str2_len = pm.u8(str2_va) as usize;
+            let product: String = (2..str2_len)
+                .step_by(2)
+                .map(|i| pm.u8(str2_va + i as u32) as char)
+                .collect();
+            *stock_mode.borrow_mut() = 0;
+            pm.call(nv_set_usb, &[2])?; // legacy EOS value in NVRAM
+            let stale_m = pm.call(usb_mode_fn, &[])?;
+            let (stale_vid, stale_pid) = read_identity(&pm);
+            r.eq(
+                (stale_m, def_vid, def_pid, stale_vid, stale_pid, product.as_str()),
+                (1, 0x1003, exp_pid, 0x1003, exp_pid, b.img.model.model_name()),
+                "EOS-off: default & stale EOS NVRAM map to standard Sigma PTP identity",
+            );
+            pm.call(nv_set_usb, &[1])?;
+        }
 
         // 2. usb_ep0_class_req_hook: MSC pass-through; PTP (class 2 & 3) handles 0x67, 0x66, 0x64 and stalls unknown
         let msc_pass = Rc::new(RefCell::new(0u32));
