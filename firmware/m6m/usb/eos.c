@@ -35,6 +35,9 @@ static struct {
 static char eos_notify_path[64];
 static char eos_notify_sibling[64];
 
+// X3F cave is full at 2.01; these sibling-registration helpers fit in the CODE cave's 704 B spare.
+#define EOS_CAPTURE_HELPER __attribute__((noinline, section(".code_text.eos_capture")))
+
 __attribute__((noinline)) void eos_reset_session(uint32_t full) {
     if (full) {
         memset(&eos, 0, sizeof eos);
@@ -73,7 +76,7 @@ static __attribute__((noinline)) uint32_t eos_copy_cap(uint32_t handle, struct e
     return found;
 }
 
-static __attribute__((noinline)) uint32_t eos_path_eq(const char *a, const char *b) {
+static EOS_CAPTURE_HELPER uint32_t eos_path_eq(const char *a, const char *b) {
     for (;;) {
         uint8_t ca = (uint8_t)*a++;
         uint8_t cb = (uint8_t)*b++;
@@ -85,7 +88,7 @@ static __attribute__((noinline)) uint32_t eos_path_eq(const char *a, const char 
 }
 
 // True when the last component ends in .JPG or .X3F; on success dst holds the sibling path.
-static __attribute__((noinline)) uint32_t eos_sibling_path(const char *src, char *dst) {
+static EOS_CAPTURE_HELPER uint32_t eos_sibling_path(const char *src, char *dst) {
     uint32_t n = 0u;
     while (n < 63u && src[n]) {
         dst[n] = src[n];
@@ -114,7 +117,7 @@ static __attribute__((noinline)) uint32_t eos_sibling_path(const char *src, char
     return 0u;
 }
 
-static __attribute__((noinline)) void eos_register_capture(const char *path) {
+static EOS_CAPTURE_HELPER void eos_register_capture(const char *path) {
     if (!path[0]) return;
     int32_t fd = stock_mdf_open(path, 0u, 0u);
     if (fd < 0) return;
