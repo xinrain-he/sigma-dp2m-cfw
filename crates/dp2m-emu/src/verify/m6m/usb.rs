@@ -1349,7 +1349,7 @@ pub(super) fn check_usb(b: &Build, r: &mut Report) -> Result<(), String> {
             let x3f_data: Vec<u8> = (0..70000u32).map(|i| ((i * 37 + 11) % 251) as u8).collect();
             let eos_files: Rc<RefCell<BTreeMap<String, Vec<u8>>>> = Rc::new(RefCell::new(BTreeMap::new()));
             let eos_fds: Rc<RefCell<Vec<(String, usize)>>> = Rc::new(RefCell::new(Vec::new()));
-            let eos_first_chunks: Rc<RefCell<Vec<(u32, u32)>>> = Rc::new(RefCell::new(Vec::new()));
+            let eos_first_chunks: Rc<RefCell<Vec<(u32, u32, Vec<u8>)>>> = Rc::new(RefCell::new(Vec::new()));
             let eos_bulk_chunks: Rc<RefCell<Vec<(Vec<u8>, u32)>>> = Rc::new(RefCell::new(Vec::new()));
             eos_files.borrow_mut().insert(jpg_path.to_string(), jpg_data.clone());
             {
@@ -1436,7 +1436,12 @@ pub(super) fn check_usb(b: &Build, r: &mut Report) -> Result<(), String> {
             {
                 let fc = Rc::clone(&eos_first_chunks);
                 pm.stub_on(b.sym("stock_ptp_send_first"), move |c| {
-                    fc.borrow_mut().push((c.r[0], c.r[1]));
+                    let got = c.r[1] as usize;
+                    let mut first = Vec::with_capacity(got);
+                    for i in 0..got {
+                        first.push(c.r8(tx_va + 0x0C + i as u32));
+                    }
+                    fc.borrow_mut().push((c.r[0], c.r[1], first));
                     Some(0)
                 });
                 let bc = Rc::clone(&eos_bulk_chunks);
@@ -1509,23 +1514,23 @@ pub(super) fn check_usb(b: &Build, r: &mut Report) -> Result<(), String> {
             eos_first_chunks.borrow_mut().clear();
             gno_resps.borrow_mut().clear();
             let (part_l, part_r) = call_dbg(&mut pm, 0x9107, &[x3f_handle, 0x1000, 4096])?;
-            let part_data: Vec<u8> = (0..4096u32)
-                .map(|i| pm.u8(tx_va + 0x0C + i))
-                .collect();
             let part_ex = gno_resps.borrow().clone();
+            let part_first = eos_first_chunks.borrow().clone();
+            let part_ok = part_first.len() == 1
+                && part_first[0].0 == 4096
+                && part_first[0].1 == 4096
+                && part_first[0].2[..] == x3f_data[0x1000..0x2000];
             r.eq(
                 (
                     part_l,
                     part_r,
                     part_ex,
-                    eos_first_chunks.borrow().clone(),
-                    part_data[..] == x3f_data[0x1000..0x2000],
+                    part_ok,
                 ),
                 (
                     vec![],
                     vec![],
                     vec![(1, 0x2001, 4096)],
-                    vec![(4096, 4096)],
                     true,
                 ),
                 "EOS 0x9107 GetPartialObject(X3F): 4096 bytes at offset 0x1000 match the X3F file, OK=0x2001 with sent=4096",
@@ -1537,9 +1542,11 @@ pub(super) fn check_usb(b: &Build, r: &mut Report) -> Result<(), String> {
             gno_resps.borrow_mut().clear();
             let (full_l, full_r) = call_dbg(&mut pm, 0x9104, &[x3f_handle])?;
             let full_first_len = 0xFFF4usize;
-            let full_first_data: Vec<u8> = (0..full_first_len as u32)
-                .map(|i| pm.u8(tx_va + 0x0C + i))
-                .collect();
+            let first = eos_first_chunks.borrow().clone();
+            let first_ok = first.len() == 1
+                && first[0].0 == 70000
+                && first[0].1 == full_first_len as u32
+                && first[0].2[..] == x3f_data[..full_first_len];
             let bulks = eos_bulk_chunks.borrow().clone();
             let bulk_ok = bulks.len() == 1
                 && bulks[0].0[..] == x3f_data[full_first_len..]
@@ -1549,15 +1556,13 @@ pub(super) fn check_usb(b: &Build, r: &mut Report) -> Result<(), String> {
                     full_l,
                     full_r,
                     gno_resps.borrow().clone(),
-                    eos_first_chunks.borrow().clone(),
-                    full_first_data[..] == x3f_data[..full_first_len],
+                    first_ok,
                     bulk_ok,
                 ),
                 (
                     vec![],
                     vec![0x2001],
                     vec![],
-                    vec![(70000, full_first_len as u32)],
                     true,
                     true,
                 ),
