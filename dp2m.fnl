@@ -42,7 +42,7 @@
  :out-dir  "out"
  :pack     "data/filmpack.bin"
  :verify   true
- :version  "2.00"               ;; 必须 >= 机器上的官方版本，否则升级界面不认
+ :version  "2.01"               ;; EOS 版：高于 PTP 版 2.00 与原厂 1.05，输出 DP2MV201.bin
 
  ;; ── 2. 胶片清单（按上面的 KEEP 过滤）─────────────────────────────────────
  :films (collect [_ f (ipairs dp2m.films)]
@@ -65,9 +65,9 @@
  :m6m {:iso50  true     ;; 保留 ISO 50（几乎不占空间，属于拍摄能力）
        :bkt5   false    ;; 关：5 帧包围曝光。要就改 true
        :doom   false    ;; 关：DOOM 及其 WAD 支持
-       :eos-tether false ;; 关：不编译 Canon EOS 0x91xx 模拟（回收约 20 KB flash）
-                         ;;     相机走标准 PTP（0x1003/0xC782），默认 USB=PTP，
-                         ;;     菜单只留 PTP / MSC；PTP 联机照常可用
+       :eos-tether true  ;; 开：编译 Canon EOS 0x91xx 联机模拟（约 20 KB flash）
+                         ;;     USB 身份伪装 Canon EOS 5D Mark II（04A9:3199），
+                         ;;     默认 USB=EOS，菜单为 EOS / PTP / MSC
        :peaking-threshold 44   ;; 峰值对焦阈值（越小越灵敏）
        :zebra-threshold   242  ;; 斑马纹阈值，约 95% IRE
        :min-shutter-q16 [0x0005AAAA 0x00040000 0x00050000 0x00060000
@@ -78,6 +78,6 @@
 
  ;; ── 5. 直接写 SD 卡（cargo run --release -- stage）─────────────────────
  :sd {:mount   "E:/"      ;; Windows 上改成你 SD 卡的盘符
-      :package true       ;; 生成 DP2MV200.bin（机内 Setup > Firmware Update 用）
+      :package true       ;; 生成 DP2MV201.bin（机内 Setup > Firmware Update 用）
       :firm    false      ;; 不生成 Firm.bin（M5 调试镜像是给恢复用的）
       :c78     false}}    ;; 不生成 C78FRM.bin（M6M 应急刷机镜像）

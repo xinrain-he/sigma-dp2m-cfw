@@ -1,0 +1,144 @@
+name: eos-build
+
+on:
+  push:
+    branches: [eos-build]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install host C toolchain, LuaJIT make, and ARM clang/lld
+        run: sudo apt-get update && sudo apt-get install -y clang lld make
+      - name: Record EOS build configuration
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          {
+            echo "== EOS build configuration =="
+            grep -nE '^ *\{?:firmware|^ *:version|^ *:eos-tether|^ *:doom' dp2m.fnl
+            echo "expected USB identity in EOS mode: 04A9:3199 / Canon EOS 5D Mark II"
+            echo "expected package version: 2.01 (DP2MV201.bin)"
+          } | tee out/eos-evidence.txt
+      - name: Build EOS-enabled DP2M firmware
+        id: build
+        run: |
+          set -euo pipefail
+          mkdir -p out/dp2m
+          SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)" cargo run --release -p dp2m -- build data/DP2MV105.bin --out out/dp2m 2>&1 | tee out/build-summary.txt
+      - name: Assert EOS implementation in built firmware
+        id: eos_assert
+        if: steps.build.outcome == 'success'
+        run: |
+          set -euo pipefail
+          {
+            echo
+            echo "== Built-image EOS static assertions =="
+            grep -F '#define DP2M_EOS_ENABLED DP2M_U(1)' out/dp2m/m6m/catalog.h
+            for sym in eos_get_event eos_get_viewfinder eos_set_prop eos_lookup_cap eos_stream_cap_file; do
+              grep -E "^[0-9a-f]+[[:space:]]+[0-9]+[[:space:]]+${sym}[[:space:]]+T$" out/dp2m/m6m/m6m.syms
+            done
+            if grep -F 'eos_disabled_handle' out/dp2m/m6m/m6m.syms; then
+              echo 'FAIL: disabled EOS stub is still linked'
+              exit 1
+            fi
+            echo "PASS: EOS tether code is linked; disabled stub is absent"
+          } | tee -a out/eos-evidence.txt
+      - name: Codegen unit tests
+        id: tests_codegen
+        if: steps.build.outcome == 'success'
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          cargo test --release -p dp2m --bin dp2m m6m::codegen -- --nocapture 2>&1 | tee out/test-codegen.txt
+      - name: Emulator unit tests
+        id: tests_emu
+        if: steps.build.outcome == 'success'
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          cargo test --release -p dp2m-emu --lib 2>&1 | tee out/test-emu.txt
+      - name: Verify built firmware (full verbose emulated suite)
+        id: verify
+        if: steps.build.outcome == 'success'
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          cargo run --release -p dp2m -- verify out/dp2m --fw data/DP2MV105.bin 2>&1 | tee out/verify-summary.txt
+      - name: Extract EOS simulator evidence
+        id: eos_evidence
+        if: steps.build.outcome == 'success'
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          grep -q 'EOS usb_mode_hook: routes EOS to native Mode 2 live tether' out/verify-summary.txt
+          grep -q 'ptp_get_devinfo_hook (EOS mode): VendorExtID 0x0B, 44 ops' out/verify-summary.txt
+          {
+            echo
+            echo "== EOS simulator assertions extracted from the full verify log =="
+            echo "required PASS lines found: usb_mode_hook EOS identity switch; GetDeviceInfo EOS VendorExtID/44 ops"
+            grep -E 'EOS|eos_|0x04A9|0x3199|5D Mark II|VendorExtID' out/verify-summary.txt
+          } | tee -a out/eos-evidence.txt
+      - name: Static hardware audit
+        id: audit
+        if: steps.build.outcome == 'success'
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          cargo run --release -p dp2m -- audit out/dp2m 2>&1 | tee out/audit-summary.txt
+      - name: Checksums
+        id: checksums
+        if: steps.build.outcome == 'success'
+        run: |
+          set -euo pipefail
+          cd out/dp2m
+          sha256sum DP2MV*.bin Firm.bin C78FRM.bin > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+      - name: Upload EOS firmware and logs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: dp2m-eos-build
+          if-no-files-found: warn
+          path: |
+            out/dp2m/DP2MV*.bin
+            out/dp2m/Firm.bin
+            out/dp2m/C78FRM.bin
+            out/dp2m/SHA256SUMS.txt
+            out/dp2m/m6m/m6m.map
+            out/dp2m/m6m/m6m.syms
+            out/dp2m/m6m/catalog.h
+            out/build-summary.txt
+            out/verify-summary.txt
+            out/audit-summary.txt
+            out/test-codegen.txt
+            out/test-emu.txt
+            out/eos-evidence.txt
+      - name: Enforce all checks
+        if: always()
+        run: |
+          set -euo pipefail
+          ok=1
+          for item in \
+            "build=${{ steps.build.outcome }}" \
+            "eos_assert=${{ steps.eos_assert.outcome }}" \
+            "tests_codegen=${{ steps.tests_codegen.outcome }}" \
+            "tests_emu=${{ steps.tests_emu.outcome }}" \
+            "verify=${{ steps.verify.outcome }}" \
+            "eos_evidence=${{ steps.eos_evidence.outcome }}" \
+            "audit=${{ steps.audit.outcome }}" \
+            "checksums=${{ steps.checksums.outcome }}"; do
+            echo "$item"
+            case "$item" in
+              *=success) ;;
+              *) ok=0 ;;
+            esac
+          done
+          test "$ok" = 1

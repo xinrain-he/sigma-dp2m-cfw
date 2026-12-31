@@ -1677,6 +1677,11 @@ mod tests {
         assert_eq!(menu_values(&gen_no_eos.source, "m_13a"), vec![1, 0], "USB Mode is PTP/MSC only");
         assert!(gen_no_eos.header.contains("#define DP2M_EOS_ENABLED DP2M_U(0)"));
 
+        let cfg_eos = load_cfg("eos", "{:m6m {:eos-tether true}}");
+        let gen_eos = generate(s3, spec, &pack, &cfg_eos).expect("codegen with EOS");
+        assert_eq!(menu_values(&gen_eos.source, "m_13a"), vec![2, 1, 0], "USB Mode is EOS/PTP/MSC");
+        assert!(gen_eos.header.contains("#define DP2M_EOS_ENABLED DP2M_U(1)"));
+
         let cfg_sub = load_cfg(
             "sub",
             "{:films {:mono-red-25 false :rollei-retro-80s {:enabled false}}
