@@ -65,9 +65,9 @@
  :m6m {:iso50  true     ;; 保留 ISO 50（几乎不占空间，属于拍摄能力）
        :bkt5   false    ;; 关：5 帧包围曝光。要就改 true
        :doom   false    ;; 关：DOOM 及其 WAD 支持
-       :eos-tether false ;; 关：不编译 Canon EOS 0x91xx 模拟（回收约 20 KB flash）
-                         ;;     相机走标准 PTP（0x1003/0xC782），默认 USB=PTP，
-                         ;;     菜单只留 PTP / MSC；PTP 联机照常可用
+       :eos-tether true  ;; 开：编译 Canon EOS 0x91xx 联机，USB 三模式齐全（EOS/PTP/MSC）
+                         ;;     上游默认 EOS；可在 Setup > USB Mode 切换 EOS / PTP / MSC
+                         ;;     改回 false 可去掉 EOS（省约 20 KB flash，默认回退 PTP）
        :peaking-threshold 44   ;; 峰值对焦阈值（越小越灵敏）
        :zebra-threshold   242  ;; 斑马纹阈值，约 95% IRE
        :min-shutter-q16 [0x0005AAAA 0x00040000 0x00050000 0x00060000

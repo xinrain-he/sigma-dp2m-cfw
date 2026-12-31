@@ -1,8 +1,8 @@
-name: ptp-build
+name: usb3-build
 
 on:
   push:
-    branches: [ptp-build]
+    branches: [usb3-build]
   workflow_dispatch:
 
 permissions:
@@ -17,7 +17,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Install host C toolchain, LuaJIT make, and ARM clang/lld
         run: sudo apt-get update && sudo apt-get install -y clang lld make
-      - name: Build PTP-only DP2M firmware
+      - name: Build three-mode USB DP2M firmware (EOS/PTP/MSC)
         id: build
         run: |
           set -euo pipefail
@@ -62,7 +62,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: dp2m-ptp-build
+          name: dp2m-usb3-build
           if-no-files-found: warn
           path: |
             out/dp2m/DP2MV200.bin
