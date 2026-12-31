@@ -141,6 +141,7 @@ int32_t x3f_save_hook(uint8_t *job) {
     x3f_compat_active = (uint8_t)iq_get_x3f_compat();
     int32_t rc = stock_x3f_save(job);
     x3f_compat_active = 0u;
+    if (rc == 0) eos_notify_captured();
     return rc;
 }
 HOOK_CALL(M_X3F_SAVE_SITE, x3f_save_hook, M_X3F_SAVE_OLD);

@@ -10,6 +10,44 @@ use super::model_addrs;
 
 type PtpQueryResult = (Vec<u32>, Vec<u32>, Vec<u32>, Vec<(u32, u32, u32)>);
 
+type EosCaptureEvent = (u32, u32, u32, String);
+
+fn parse_eos_c186(pm: &Machine, tx_va: u32, len: u32) -> Vec<EosCaptureEvent> {
+    let buf: Vec<u8> = (0..len).map(|i| pm.u8(tx_va + 0x0C + i)).collect();
+    let mut events = Vec::new();
+    let mut off = 0usize;
+    while off + 8 <= buf.len() {
+        let sz = u32::from_le_bytes(buf[off..off + 4].try_into().unwrap()) as usize;
+        let ty = u32::from_le_bytes(buf[off + 4..off + 8].try_into().unwrap());
+        if ty == 0 {
+            break;
+        }
+        if ty == 0xC186 && sz >= 0x20 && off + sz <= buf.len() {
+            let h = u32::from_le_bytes(buf[off + 8..off + 12].try_into().unwrap());
+            let fmt = u16::from_le_bytes(buf[off + 12..off + 14].try_into().unwrap()) as u32;
+            let fsz = u32::from_le_bytes(buf[off + 0x14..off + 0x18].try_into().unwrap());
+            let name_end = buf[off + 0x1C..off + sz]
+                .iter()
+                .position(|&b| b == 0)
+                .unwrap_or(0);
+            let fname = String::from_utf8_lossy(&buf[off + 0x1C..off + 0x1C + name_end]).into_owned();
+            events.push((h, fmt, fsz, fname));
+        }
+        if sz < 8 {
+            break;
+        }
+        off += sz;
+    }
+    events
+}
+
+fn arm_eos_path(pm: &mut Machine, create_hook: u32, path_va: u32, path: &str) -> Result<(), String> {
+    pm.cpu.write_bytes(path_va, path.as_bytes());
+    pm.cpu.write_bytes(path_va + path.len() as u32, &[0]);
+    pm.call(create_hook, &[path_va, 0])?;
+    Ok(())
+}
+
 pub(super) fn check_usb(b: &Build, r: &mut Report) -> Result<(), String> {
     let s = b.img.stock();
 
@@ -1298,66 +1336,264 @@ pub(super) fn check_usb(b: &Build, r: &mut Report) -> Result<(), String> {
                 "EOS 0x9110 SetDevicePropValueEx & 0x910F RemoteRelease: writes real Sigma ISO/Av/WB setters & kicks capture",
             );
 
-            // SD-backed capture push: eos_jpg_create_hook -> eos_notify_captured -> 0x9116 emits 0xC186 -> 0x9103 GOI -> 0x9117 clears
+            // SD-backed capture push: JPG then X3F, followed by a second shot where X3F lands first.
+            // The shared create hook tracks both extensions; notify registers the current file + any existing sibling.
             let path_va = 0xA1E1_0100u32;
-            pm.cpu
-                .write_bytes(path_va, b"D:/DCIM/100SIGMA/SDI00001.JPG ");
-            pm.cpu.stub(b.sym("stock_mdf_create"), Some(3));
-            pm.cpu.stub(b.sym("stock_mdf_open"), Some(4));
-            pm.stub_on(b.sym("stock_mdf_lseek"), |c| {
-                c.w32(c.r[3], 4096);
-                Some(0)
-            });
-            pm.cpu.stub(b.sym("stock_mdf_close"), Some(0));
-            pm.call(b.sym("eos_jpg_create_hook"), &[path_va, 0])?;
-            pm.call(b.sym("eos_notify_captured"), &[])?;
-            let (c186_lens, _) = call_dbg(&mut pm, 0x9116, &[])?;
-            let c186_buf: Vec<u8> = (0..c186_lens[0] as usize)
-                .map(|i| pm.u8(tx_va + 0x0C + i as u32))
-                .collect();
-            let mut got_c186 = None;
-            let mut off = 0usize;
-            while off + 8 <= c186_buf.len() {
-                let sz = u32::from_le_bytes(c186_buf[off..off + 4].try_into().unwrap()) as usize;
-                let ty = u32::from_le_bytes(c186_buf[off + 4..off + 8].try_into().unwrap());
-                if ty == 0 {
-                    break;
-                }
-                if ty == 0xC186 && sz >= 0x20 && off + sz <= c186_buf.len() {
-                    let h = u32::from_le_bytes(c186_buf[off + 8..off + 12].try_into().unwrap());
-                    let fmt =
-                        u16::from_le_bytes(c186_buf[off + 12..off + 14].try_into().unwrap()) as u32;
-                    let fsz =
-                        u32::from_le_bytes(c186_buf[off + 0x14..off + 0x18].try_into().unwrap());
-                    let name_end = c186_buf[off + 0x1C..off + sz]
-                        .iter()
-                        .position(|&b| b == 0)
-                        .unwrap_or(0);
-                    let fname =
-                        String::from_utf8_lossy(&c186_buf[off + 0x1C..off + 0x1C + name_end])
-                            .into_owned();
-                    got_c186 = Some((h, fmt, fsz, fname));
-                }
-                if sz < 8 {
-                    break;
-                }
-                off += sz;
+            let job_va = 0xA1E1_0200u32;
+            let create_hook = b.sym("eos_jpg_create_hook");
+            let notify_hook = b.sym("eos_notify_captured");
+            let x3f_hook = b.sym("x3f_save_hook");
+            let jpg_path = "A:/DCIM/100SIGMA/DP2M0204.JPG";
+            let x3f_path = "A:/DCIM/100SIGMA/DP2M0204.X3F";
+            let jpg_data: Vec<u8> = (0..9000u32).map(|i| (i % 251) as u8).collect();
+            let x3f_data: Vec<u8> = (0..70000u32).map(|i| ((i * 37 + 11) % 251) as u8).collect();
+            let eos_files: Rc<RefCell<BTreeMap<String, Vec<u8>>>> = Rc::new(RefCell::new(BTreeMap::new()));
+            let eos_fds: Rc<RefCell<Vec<(String, usize)>>> = Rc::new(RefCell::new(Vec::new()));
+            let eos_first_chunks: Rc<RefCell<Vec<(u32, u32)>>> = Rc::new(RefCell::new(Vec::new()));
+            let eos_bulk_chunks: Rc<RefCell<Vec<(Vec<u8>, u32)>>> = Rc::new(RefCell::new(Vec::new()));
+            eos_files.borrow_mut().insert(jpg_path.to_string(), jpg_data.clone());
+            {
+                let fm = Rc::clone(&eos_files);
+                let ft = Rc::clone(&eos_fds);
+                pm.cpu.stub(b.sym("stock_mdf_create"), Some(3));
+                pm.stub_on(b.sym("stock_mdf_open"), move |c| {
+                    let mut p = String::new();
+                    let mut a = c.r[0];
+                    loop {
+                        let ch = c.r8(a);
+                        if ch == 0 || p.len() >= 64 {
+                            break;
+                        }
+                        p.push(ch as char);
+                        a += 1;
+                    }
+                    if !fm.borrow().contains_key(&p) {
+                        return Some((-1i32) as u32);
+                    }
+                    let mut tab = ft.borrow_mut();
+                    tab.push((p, 0));
+                    Some(tab.len() as u32)
+                });
             }
-            let (goi_l, goi_r) = call_dbg(&mut pm, 0x9103, &[0x2000_0001])?;
+            {
+                let fm = Rc::clone(&eos_files);
+                let ft = Rc::clone(&eos_fds);
+                pm.stub_on(b.sym("stock_mdf_lseek"), move |c| {
+                    let fd = c.r[0] as usize;
+                    let off = c.r[1] as i32;
+                    let whence = c.r[2];
+                    let path = match ft.borrow().get(fd.wrapping_sub(1)) {
+                        Some((p, _)) if fd > 0 => p.clone(),
+                        _ => return Some((-1i32) as u32),
+                    };
+                    let sz = fm.borrow().get(&path).map_or(0, |v| v.len()) as i32;
+                    let old = ft.borrow()[fd - 1].1 as i32;
+                    let pos = match whence {
+                        0 => off,
+                        1 => old + off,
+                        2 => sz,
+                        _ => return Some((-1i32) as u32),
+                    };
+                    if pos < 0 {
+                        return Some((-1i32) as u32);
+                    }
+                    ft.borrow_mut()[fd - 1].1 = pos as usize;
+                    c.w32(c.r[3], pos as u32);
+                    Some(0)
+                });
+            }
+            {
+                let fm = Rc::clone(&eos_files);
+                let ft = Rc::clone(&eos_fds);
+                pm.stub_on(b.sym("stock_mdf_read"), move |c| {
+                    let fd = c.r[0] as usize;
+                    let buf = c.r[1];
+                    let len = c.r[2] as usize;
+                    let got_va = c.r[3];
+                    let (path, mut pos) = match ft.borrow().get(fd.wrapping_sub(1)) {
+                        Some((p, ppos)) if fd > 0 => (p.clone(), *ppos),
+                        _ => {
+                            c.w32(got_va, 0);
+                            return Some((-1i32) as u32);
+                        }
+                    };
+                    let data = fm.borrow().get(&path).cloned().unwrap_or_default();
+                    if pos >= data.len() {
+                        c.w32(got_va, 0);
+                        return Some((-501i32) as u32);
+                    }
+                    let n = len.min(data.len() - pos);
+                    for i in 0..n {
+                        c.w8(buf + i as u32, data[pos + i]);
+                    }
+                    pos += n;
+                    ft.borrow_mut()[fd - 1].1 = pos;
+                    c.w32(got_va, n as u32);
+                    Some(0)
+                });
+            }
+            pm.cpu.stub(b.sym("stock_mdf_close"), Some(0));
+            {
+                let fc = Rc::clone(&eos_first_chunks);
+                pm.stub_on(b.sym("stock_ptp_send_first"), move |c| {
+                    fc.borrow_mut().push((c.r[0], c.r[1]));
+                    Some(0)
+                });
+                let bc = Rc::clone(&eos_bulk_chunks);
+                pm.stub_on(b.sym("stock_usb_bulk_send"), move |c| {
+                    let len = c.r[1] as usize;
+                    let mut bytes = Vec::with_capacity(len);
+                    for i in 0..len {
+                        bytes.push(c.r8(c.r[0] + i as u32));
+                    }
+                    bc.borrow_mut().push((bytes, c.r[2]));
+                    Some(0)
+                });
+                pm.cpu.stub(b.sym("stock_usb_ep_maxpkt"), Some(512));
+                pm.cpu.stub(b.sym("stock_usb_send_zlp"), Some(0));
+            }
+            pm.cpu.stub(b.sym("stock_x3f_save"), Some(0));
+
+            // Shot 1, JPG save finishes before X3F exists.
+            arm_eos_path(&mut pm, create_hook, path_va, jpg_path)?;
+            pm.call(notify_hook, &[])?;
+            let (ev1_lens, _) = call_dbg(&mut pm, 0x9116, &[])?;
+            r.eq(
+                parse_eos_c186(&pm, tx_va, ev1_lens[0]),
+                vec![(0x2000_0001, 0x3801, 9000, "DP2M0204.JPG".to_string())],
+                "EOS capture JPG: shared create hook + notify emits one 0xC186 with size/name when X3F is not yet present",
+            );
+
+            // X3F is saved later: x3f_save_hook must notify it; the existing JPG slot is deduped.
+            eos_files.borrow_mut().insert(x3f_path.to_string(), x3f_data.clone());
+            arm_eos_path(&mut pm, create_hook, path_va, x3f_path)?;
+            pm.call(x3f_hook, &[job_va])?;
+            let (ev2_lens, _) = call_dbg(&mut pm, 0x9116, &[])?;
+            let ev2 = parse_eos_c186(&pm, tx_va, ev2_lens[0]);
+            r.eq(
+                ev2,
+                vec![(0x2000_0002, 0x3801, 70000, "DP2M0204.X3F".to_string())],
+                "EOS capture X3F: x3f_save_hook notifies only the new X3F (unique handle 0x20000002, exact name/size), no duplicate JPG",
+            );
+            let x3f_handle = 0x2000_0002u32;
+
+            // A repeated save completion for the same X3F path must not create another event.
+            pm.call(x3f_hook, &[job_va])?;
+            let (ev3_lens, _) = call_dbg(&mut pm, 0x9116, &[])?;
+            r.eq(
+                parse_eos_c186(&pm, tx_va, ev3_lens[0]),
+                vec![],
+                "EOS capture dedupe: repeated x3f_save_hook for the same path emits no second 0xC186",
+            );
+
+            // GetObjectInfo for X3F: the App uses the .X3F name; format stays the existing 0x3801.
+            let (goi_l, goi_r) = call_dbg(&mut pm, 0x9103, &[x3f_handle])?;
             let goi_buf: Vec<u8> = (0..goi_l[0] as usize)
                 .map(|i| pm.u8(tx_va + 0x0C + i as u32))
                 .collect();
+            let goi_fmt = u16::from_le_bytes(goi_buf[4..6].try_into().unwrap());
+            let goi_size = u32::from_le_bytes(goi_buf[8..12].try_into().unwrap());
             let goi_ascii: String = goi_buf[0x34..]
                 .iter()
                 .copied()
                 .filter(|&b| (0x20..0x7F).contains(&b))
                 .map(char::from)
                 .collect();
-            let (_, r17) = call_dbg(&mut pm, 0x9117, &[0x2000_0001])?;
             r.eq(
-                (got_c186, goi_r, goi_ascii.as_str(), r17),
-                (Some((0x2000_0001, 0x3801, 4096, "SDI00001.JPG".into())), vec![0x2001], "SDI00001.JPG", vec![0x2001]),
-                "EOS capture pipeline: eos_jpg_create/notify -> 0xC186 (+0x14 size, +0x1C name) -> 0x9103 -> 0x9117 ack",
+                (goi_r, goi_fmt, goi_size, goi_ascii.as_str()),
+                (vec![0x2001], 0x3801, 70000, "DP2M0204.X3F"),
+                "EOS 0x9103 GetObjectInfo(X3F): format 0x3801, exact 70000-byte size and .X3F filename",
+            );
+
+            // 0x9107 GetPartialObject for X3F at 0x1000, 4096 B.
+            eos_first_chunks.borrow_mut().clear();
+            gno_resps.borrow_mut().clear();
+            let (part_l, part_r) = call_dbg(&mut pm, 0x9107, &[x3f_handle, 0x1000, 4096])?;
+            let part_data: Vec<u8> = (0..4096u32)
+                .map(|i| pm.u8(tx_va + 0x0C + i))
+                .collect();
+            let part_ex = gno_resps.borrow().clone();
+            r.eq(
+                (
+                    part_l,
+                    part_r,
+                    part_ex,
+                    eos_first_chunks.borrow().clone(),
+                    part_data[..] == x3f_data[0x1000..0x2000],
+                ),
+                (
+                    vec![],
+                    vec![],
+                    vec![(1, 0x2001, 4096)],
+                    vec![(4096, 4096)],
+                    true,
+                ),
+                "EOS 0x9107 GetPartialObject(X3F): 4096 bytes at offset 0x1000 match the X3F file, OK=0x2001 with sent=4096",
+            );
+
+            // 0x9104 GetObject for X3F spans two chunks (0xFFF4 first + 4476 bulk).
+            eos_first_chunks.borrow_mut().clear();
+            eos_bulk_chunks.borrow_mut().clear();
+            gno_resps.borrow_mut().clear();
+            let (full_l, full_r) = call_dbg(&mut pm, 0x9104, &[x3f_handle])?;
+            let full_first_len = 0xFFF4usize;
+            let full_first_data: Vec<u8> = (0..full_first_len as u32)
+                .map(|i| pm.u8(tx_va + 0x0C + i))
+                .collect();
+            let bulks = eos_bulk_chunks.borrow().clone();
+            let bulk_ok = bulks.len() == 1
+                && bulks[0].0[..] == x3f_data[full_first_len..]
+                && bulks[0].1 == 5;
+            r.eq(
+                (
+                    full_l,
+                    full_r,
+                    gno_resps.borrow().clone(),
+                    eos_first_chunks.borrow().clone(),
+                    full_first_data[..] == x3f_data[..full_first_len],
+                    bulk_ok,
+                ),
+                (
+                    vec![],
+                    vec![0x2001],
+                    vec![],
+                    vec![(70000, full_first_len as u32)],
+                    true,
+                    true,
+                ),
+                "EOS 0x9104 GetObject(X3F): 70000 bytes via 65524-byte first chunk + one 4476-byte bulk chunk, OK=0x2001",
+            );
+
+            // Ack must not make the same path eligible for a second event.
+            let (_, r17) = call_dbg(&mut pm, 0x9117, &[x3f_handle])?;
+            pm.call(x3f_hook, &[job_va])?;
+            let (ev4_lens, _) = call_dbg(&mut pm, 0x9116, &[])?;
+            r.eq(
+                (r17, parse_eos_c186(&pm, tx_va, ev4_lens[0])),
+                (vec![0x2001], vec![]),
+                "EOS capture dedupe after 0x9117 ack: old X3F path is not pushed again",
+            );
+
+            // Shot 2, X3F save finishes first; then JPG joins. Both need fresh unique handles.
+            let x3f2_path = "A:/DCIM/100SIGMA/DP2M0205.X3F";
+            let jpg2_path = "A:/DCIM/100SIGMA/DP2M0205.JPG";
+            eos_files.borrow_mut().insert(x3f2_path.to_string(), vec![0x5A; 4096]);
+            arm_eos_path(&mut pm, create_hook, path_va, x3f2_path)?;
+            pm.call(x3f_hook, &[job_va])?;
+            let (ev5_lens, _) = call_dbg(&mut pm, 0x9116, &[])?;
+            r.eq(
+                parse_eos_c186(&pm, tx_va, ev5_lens[0]),
+                vec![(0x2000_0003, 0x3801, 4096, "DP2M0205.X3F".to_string())],
+                "EOS capture X3F-first shot: X3F is pushed immediately with a new handle 0x20000003 while its JPG does not exist yet",
+            );
+            eos_files.borrow_mut().insert(jpg2_path.to_string(), vec![0xA5; 2048]);
+            arm_eos_path(&mut pm, create_hook, path_va, jpg2_path)?;
+            pm.call(notify_hook, &[])?;
+            let (ev6_lens, _) = call_dbg(&mut pm, 0x9116, &[])?;
+            r.eq(
+                parse_eos_c186(&pm, tx_va, ev6_lens[0]),
+                vec![(0x2000_0004, 0x3801, 2048, "DP2M0205.JPG".to_string())],
+                "EOS capture JPG after X3F: JPG joins with handle 0x20000004 and the existing X3F is not notified twice (4/4 slots used)",
             );
 
             // USB Live View (0x9151/0x9152/0x9153 GetViewFinderData via M6M hardware Im_JPEG encoder)

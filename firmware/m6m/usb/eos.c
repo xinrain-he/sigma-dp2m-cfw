@@ -31,6 +31,10 @@ static struct {
     struct eos_cap cap[EOS_CAP_SLOTS];
 } eos;
 
+// Save-task snapshots: register the just-created file and its RAW/JPEG sibling.
+static char eos_notify_path[64];
+static char eos_notify_sibling[64];
+
 __attribute__((noinline)) void eos_reset_session(uint32_t full) {
     if (full) {
         memset(&eos, 0, sizeof eos);
@@ -69,6 +73,76 @@ static __attribute__((noinline)) uint32_t eos_copy_cap(uint32_t handle, struct e
     return found;
 }
 
+static __attribute__((noinline)) uint32_t eos_path_eq(const char *a, const char *b) {
+    for (;;) {
+        uint8_t ca = (uint8_t)*a++;
+        uint8_t cb = (uint8_t)*b++;
+        if (ca >= 'a' && ca <= 'z') ca = (uint8_t)(ca - 32u);
+        if (cb >= 'a' && cb <= 'z') cb = (uint8_t)(cb - 32u);
+        if (ca != cb) return 0u;
+        if (!ca) return 1u;
+    }
+}
+
+// True when the last component ends in .JPG or .X3F; on success dst holds the sibling path.
+static __attribute__((noinline)) uint32_t eos_sibling_path(const char *src, char *dst) {
+    uint32_t n = 0u;
+    while (n < 63u && src[n]) {
+        dst[n] = src[n];
+        n++;
+    }
+    dst[n] = '\0';
+    if (n < 4u || dst[n - 4u] != '.') return 0u;
+    uint8_t e0 = (uint8_t)dst[n - 3u];
+    uint8_t e1 = (uint8_t)dst[n - 2u];
+    uint8_t e2 = (uint8_t)dst[n - 1u];
+    if (e0 >= 'a' && e0 <= 'z') e0 = (uint8_t)(e0 - 32u);
+    if (e1 >= 'a' && e1 <= 'z') e1 = (uint8_t)(e1 - 32u);
+    if (e2 >= 'a' && e2 <= 'z') e2 = (uint8_t)(e2 - 32u);
+    if (e0 == 'J' && e1 == 'P' && e2 == 'G') {
+        dst[n - 3u] = 'X';
+        dst[n - 2u] = '3';
+        dst[n - 1u] = 'F';
+        return 1u;
+    }
+    if (e0 == 'X' && e1 == '3' && e2 == 'F') {
+        dst[n - 3u] = 'J';
+        dst[n - 2u] = 'P';
+        dst[n - 1u] = 'G';
+        return 1u;
+    }
+    return 0u;
+}
+
+static __attribute__((noinline)) void eos_register_capture(const char *path) {
+    if (!path[0]) return;
+    int32_t fd = stock_mdf_open(path, 0u, 0u);
+    if (fd < 0) return;
+    uint32_t sz = 0u;
+    int32_t rc = stock_mdf_lseek(fd, 0, 2u, &sz);
+    stock_mdf_close(fd);
+    if (rc != 0 || sz == 0u) return;
+
+    uint32_t irq = hw_irq_save();
+    for (uint32_t i = 0u; i < EOS_CAP_SLOTS; i++) {
+        if (eos.cap[i].handle != 0u && eos_path_eq(eos.cap[i].path, path)) {
+            hw_irq_restore(irq);
+            return;
+        }
+    }
+    uint32_t seq = eos.cap_seq + 1u;
+    if ((seq & 0x0FFFFFFFu) == 0u) seq++;
+    eos.cap_seq = seq;
+    struct eos_cap *c = &eos.cap[seq & (EOS_CAP_SLOTS - 1u)];
+    c->pending = 0u;
+    c->handle  = EOS_CAP_PREFIX | (seq & 0x0FFFFFFFu);
+    c->size    = sz;
+    memcpy(c->path, path, 64u);
+    c->pending = 1u;
+    hw_irq_restore(irq);
+}
+
+// Both JPG & X3F creation call the same MDF helper, so cur_path is whichever file is being saved.
 int32_t eos_jpg_create_hook(const char *path, uint32_t flags) {
     if (nv_get_usb_mode() == 2u) {
         uint32_t i = 0u;
@@ -79,26 +153,18 @@ int32_t eos_jpg_create_hook(const char *path, uint32_t flags) {
 }
 
 void eos_notify_captured(void) {
-    if (nv_get_usb_mode() != 2u || !eos.cur_path[0])
-        return;
-    int32_t fd = stock_mdf_open(eos.cur_path, 0u, 0u);
-    if (fd < 0) return;
-    uint32_t sz = 0u;
-    int32_t rc = stock_mdf_lseek(fd, 0, 2u, &sz);
-    stock_mdf_close(fd);
-    if (rc != 0 || sz == 0u) return;
+    if (nv_get_usb_mode() != 2u) return;
     uint32_t irq = hw_irq_save();
-    uint32_t seq = ++eos.cap_seq;
-    struct eos_cap *c = &eos.cap[seq & (EOS_CAP_SLOTS - 1u)];
-    c->pending = 0u;
-    c->handle  = EOS_CAP_PREFIX | (seq & 0x0FFFFFFFu);
-    c->size    = sz;
-    memcpy(c->path, eos.cur_path, 64u);
-    c->pending = 1u;
+    memcpy(eos_notify_path, eos.cur_path, 64u);
+    eos_notify_path[63] = '\0';
     hw_irq_restore(irq);
+    if (!eos_notify_path[0]) return;
+    eos_register_capture(eos_notify_path);
+    if (eos_sibling_path(eos_notify_path, eos_notify_sibling))
+        eos_register_capture(eos_notify_sibling);
 }
 
-// stream captured JPEG in 64 KiB chunks; treats real-silicon MDF_ERR_EOF (-501) as clean EOF
+// stream a captured JPG or X3F in 64 KiB chunks; treats real-silicon MDF_ERR_EOF (-501) as clean EOF
 static __attribute__((noinline)) uint32_t eos_stream_cap_file(const struct eos_cap *c, uint32_t off, uint32_t max_len, uint32_t is_partial) {
     uint32_t total = off < c->size ? (c->size - off) : 0u;
     if (max_len < total) total = max_len;

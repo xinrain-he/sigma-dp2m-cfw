@@ -42,7 +42,7 @@
  :out-dir  "out"
  :pack     "data/filmpack.bin"
  :verify   true
- :version  "2.01"               ;; EOS 版：高于 PTP 版 2.00 与原厂 1.05，输出 DP2MV201.bin
+ :version  "2.02"               ;; EOS+X3F 版：高于 EOS 2.01 / PTP 2.00 / 原厂 1.05，输出 DP2MV202.bin
 
  ;; ── 2. 胶片清单（按上面的 KEEP 过滤）─────────────────────────────────────
  :films (collect [_ f (ipairs dp2m.films)]
@@ -78,6 +78,6 @@
 
  ;; ── 5. 直接写 SD 卡（cargo run --release -- stage）─────────────────────
  :sd {:mount   "E:/"      ;; Windows 上改成你 SD 卡的盘符
-      :package true       ;; 生成 DP2MV201.bin（机内 Setup > Firmware Update 用）
+      :package true       ;; 生成 DP2MV202.bin（机内 Setup > Firmware Update 用）
       :firm    false      ;; 不生成 Firm.bin（M5 调试镜像是给恢复用的）
       :c78     false}}    ;; 不生成 C78FRM.bin（M6M 应急刷机镜像）

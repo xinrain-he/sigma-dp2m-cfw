@@ -25,7 +25,7 @@ jobs:
             echo "== EOS build configuration =="
             grep -nE '^ *\{?:firmware|^ *:version|^ *:eos-tether|^ *:doom' dp2m.fnl
             echo "expected USB identity in EOS mode: 04A9:3199 / Canon EOS 5D Mark II"
-            echo "expected package version: 2.01 (DP2MV201.bin)"
+            echo "expected package version: 2.02 (DP2MV202.bin)"
           } | tee out/eos-evidence.txt
       - name: Build EOS-enabled DP2M firmware
         id: build
