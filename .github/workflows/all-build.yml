@@ -1,0 +1,247 @@
+name: all-build
+
+on:
+  push:
+    branches: [all-build]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      # EOS 2.02 source commit a29670e (2026-12-31); keeps all three packages on the same dated build
+      SOURCE_DATE_EPOCH: "1798730318"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install host C toolchain, LuaJIT make, and ARM clang/lld
+        run: sudo apt-get update && sudo apt-get install -y clang lld make
+      - name: Fetch stock DP1M & DP3M firmware
+        run: |
+          set -euo pipefail
+          mkdir -p data/ref
+          fetch_checked() {
+            local file="$1" url="$2" sha="$3"
+            if [ ! -f "$file" ] || ! printf '%s  %s\n' "$sha" "$file" | sha256sum -c - >/dev/null 2>&1; then
+              curl -fsSL "$url" -o "$file"
+            fi
+            printf '%s  %s\n' "$sha" "$file" | sha256sum -c -
+          }
+          fetch_checked data/ref/DP1MV104.bin \
+            https://www.sigma-global.com/en/support/download/DP1MV104.bin \
+            88e756cc49e0311fc6b5d76676daeee15ae4ce6a96db4fdb0d7f994bba465dbc
+          fetch_checked data/ref/DP3MV102.bin \
+            https://www.sigma-global.com/en/support/download/DP3MV102.bin \
+            03a69e7c995f357b8721675ff6ebb1195ef51ff068ebbf1eb0bc6d4d7b2cd477
+      - name: Record build configuration
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          {
+            echo "== Three-model build configuration =="
+            grep -nE '^ *:version|^ *:eos-tether|^ *:doom' dp2m.fnl || true
+            echo "source commit: $(git rev-parse HEAD)"
+            echo "SOURCE_DATE_EPOCH=$SOURCE_DATE_EPOCH"
+            echo "expected packages: DP1MV202.bin / DP2MV202.bin / DP3MV202.bin (version 2.02)"
+          } | tee out/build-config.txt
+      - name: Build DP1M firmware (EOS 2.02 + X3F capture)
+        id: build_dp1m
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          mkdir -p out/dp1m
+          cargo run --release -p dp2m -- build data/ref/DP1MV104.bin --out out/dp1m 2>&1 | tee out/build-dp1m.txt
+      - name: Build DP2M firmware (EOS 2.02 + X3F capture)
+        id: build_dp2m
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          mkdir -p out/dp2m
+          cargo run --release -p dp2m -- build data/DP2MV105.bin --out out/dp2m 2>&1 | tee out/build-dp2m.txt
+      - name: Build DP3M firmware (EOS 2.02 + X3F capture)
+        id: build_dp3m
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          mkdir -p out/dp3m
+          cargo run --release -p dp2m -- build data/ref/DP3MV102.bin --out out/dp3m 2>&1 | tee out/build-dp3m.txt
+      - name: Codegen unit tests
+        id: tests_codegen
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          cargo test --release -p dp2m --bin dp2m m6m::codegen -- --nocapture 2>&1 | tee out/test-codegen.txt
+      - name: Emulator unit tests
+        id: tests_emu
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          cargo test --release -p dp2m-emu --lib 2>&1 | tee out/test-emu.txt
+      - name: Check EOS static evidence DP1M
+        id: eos_dp1m
+        if: steps.build_dp1m.outcome == 'success'
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          {
+            echo "== DP1M EOS static assertions =="
+            grep -F '#define DP2M_EOS_ENABLED DP2M_U(1)' out/dp1m/m6m/catalog.h
+            for sym in eos_get_event eos_get_viewfinder eos_set_prop eos_lookup_cap eos_stream_cap_file; do
+              grep -E "^[0-9a-f]+[[:space:]]+[0-9]+[[:space:]]+${sym}[[:space:]]+T$" out/dp1m/m6m/m6m.syms
+            done
+            if grep -F 'eos_disabled_handle' out/dp1m/m6m/m6m.syms; then
+              echo 'FAIL: disabled EOS stub is still linked'
+              exit 1
+            fi
+            echo "PASS: DP1M EOS tether code is linked; disabled stub is absent"
+          } 2>&1 | tee out/eos-dp1m.txt
+      - name: Check EOS static evidence DP2M
+        id: eos_dp2m
+        if: steps.build_dp2m.outcome == 'success'
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          {
+            echo "== DP2M EOS static assertions =="
+            grep -F '#define DP2M_EOS_ENABLED DP2M_U(1)' out/dp2m/m6m/catalog.h
+            for sym in eos_get_event eos_get_viewfinder eos_set_prop eos_lookup_cap eos_stream_cap_file; do
+              grep -E "^[0-9a-f]+[[:space:]]+[0-9]+[[:space:]]+${sym}[[:space:]]+T$" out/dp2m/m6m/m6m.syms
+            done
+            if grep -F 'eos_disabled_handle' out/dp2m/m6m/m6m.syms; then
+              echo 'FAIL: disabled EOS stub is still linked'
+              exit 1
+            fi
+            echo "PASS: DP2M EOS tether code is linked; disabled stub is absent"
+          } 2>&1 | tee out/eos-dp2m.txt
+      - name: Check EOS static evidence DP3M
+        id: eos_dp3m
+        if: steps.build_dp3m.outcome == 'success'
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          {
+            echo "== DP3M EOS static assertions =="
+            grep -F '#define DP2M_EOS_ENABLED DP2M_U(1)' out/dp3m/m6m/catalog.h
+            for sym in eos_get_event eos_get_viewfinder eos_set_prop eos_lookup_cap eos_stream_cap_file; do
+              grep -E "^[0-9a-f]+[[:space:]]+[0-9]+[[:space:]]+${sym}[[:space:]]+T$" out/dp3m/m6m/m6m.syms
+            done
+            if grep -F 'eos_disabled_handle' out/dp3m/m6m/m6m.syms; then
+              echo 'FAIL: disabled EOS stub is still linked'
+              exit 1
+            fi
+            echo "PASS: DP3M EOS tether code is linked; disabled stub is absent"
+          } 2>&1 | tee out/eos-dp3m.txt
+      - name: Verify DP1M firmware (full emulated suite)
+        id: verify_dp1m
+        if: steps.build_dp1m.outcome == 'success'
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          cargo run --release -p dp2m -- verify out/dp1m --fw data/ref/DP1MV104.bin --quiet 2>&1 | tee out/verify-dp1m.txt
+      - name: Verify DP2M firmware (full emulated suite)
+        id: verify_dp2m
+        if: steps.build_dp2m.outcome == 'success'
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          cargo run --release -p dp2m -- verify out/dp2m --fw data/DP2MV105.bin --quiet 2>&1 | tee out/verify-dp2m.txt
+      - name: Verify DP3M firmware (full emulated suite)
+        id: verify_dp3m
+        if: steps.build_dp3m.outcome == 'success'
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          cargo run --release -p dp2m -- verify out/dp3m --fw data/ref/DP3MV102.bin --quiet 2>&1 | tee out/verify-dp3m.txt
+      - name: Static hardware audit DP1M
+        id: audit_dp1m
+        if: steps.build_dp1m.outcome == 'success'
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          cargo run --release -p dp2m -- audit out/dp1m 2>&1 | tee out/audit-dp1m.txt
+      - name: Static hardware audit DP2M
+        id: audit_dp2m
+        if: steps.build_dp2m.outcome == 'success'
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          cargo run --release -p dp2m -- audit out/dp2m 2>&1 | tee out/audit-dp2m.txt
+      - name: Static hardware audit DP3M
+        id: audit_dp3m
+        if: steps.build_dp3m.outcome == 'success'
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          cargo run --release -p dp2m -- audit out/dp3m 2>&1 | tee out/audit-dp3m.txt
+      - name: Checksums
+        id: checksums
+        if: steps.build_dp1m.outcome == 'success' && steps.build_dp2m.outcome == 'success' && steps.build_dp3m.outcome == 'success'
+        run: |
+          set -euo pipefail
+          cd out
+          sha256sum dp1m/DP1MV202.bin dp2m/DP2MV202.bin dp3m/DP3MV202.bin > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+      - name: Upload three-model firmware and logs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: three-models-202
+          if-no-files-found: warn
+          path: |
+            out/dp1m/DP1MV202.bin
+            out/dp2m/DP2MV202.bin
+            out/dp3m/DP3MV202.bin
+            out/SHA256SUMS.txt
+            out/build-config.txt
+            out/build-dp1m.txt
+            out/build-dp2m.txt
+            out/build-dp3m.txt
+            out/verify-dp1m.txt
+            out/verify-dp2m.txt
+            out/verify-dp3m.txt
+            out/audit-dp1m.txt
+            out/audit-dp2m.txt
+            out/audit-dp3m.txt
+            out/eos-dp1m.txt
+            out/eos-dp2m.txt
+            out/eos-dp3m.txt
+            out/test-codegen.txt
+            out/test-emu.txt
+            out/dp1m/m6m/m6m.syms
+            out/dp2m/m6m/m6m.syms
+            out/dp3m/m6m/m6m.syms
+            out/dp1m/m6m/catalog.h
+            out/dp2m/m6m/catalog.h
+            out/dp3m/m6m/catalog.h
+      - name: Enforce all checks
+        if: always()
+        run: |
+          set -euo pipefail
+          ok=1
+          for item in \
+            "build_dp1m=${{ steps.build_dp1m.outcome }}" \
+            "build_dp2m=${{ steps.build_dp2m.outcome }}" \
+            "build_dp3m=${{ steps.build_dp3m.outcome }}" \
+            "tests_codegen=${{ steps.tests_codegen.outcome }}" \
+            "tests_emu=${{ steps.tests_emu.outcome }}" \
+            "eos_dp1m=${{ steps.eos_dp1m.outcome }}" \
+            "eos_dp2m=${{ steps.eos_dp2m.outcome }}" \
+            "eos_dp3m=${{ steps.eos_dp3m.outcome }}" \
+            "verify_dp1m=${{ steps.verify_dp1m.outcome }}" \
+            "verify_dp2m=${{ steps.verify_dp2m.outcome }}" \
+            "verify_dp3m=${{ steps.verify_dp3m.outcome }}" \
+            "audit_dp1m=${{ steps.audit_dp1m.outcome }}" \
+            "audit_dp2m=${{ steps.audit_dp2m.outcome }}" \
+            "audit_dp3m=${{ steps.audit_dp3m.outcome }}" \
+            "checksums=${{ steps.checksums.outcome }}"; do
+            echo "$item"
+            case "$item" in
+              *=success) ;;
+              *) ok=0 ;;
+            esac
+          done
+          test "$ok" = 1
